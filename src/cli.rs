@@ -11,6 +11,7 @@ use crate::shell::SupportedShell;
 use crate::state::paths::validate_state_id;
 use crate::ui::errors::render_failure;
 use crate::util::canonical_or_absolute;
+use crate::workspace::resolve::{Lineage, NewBranchOptions};
 
 #[derive(Debug, Clone)]
 pub struct GlobalOptions {
@@ -44,6 +45,7 @@ Daily use:
   acre -                return to the previous exact location
   acre done             finish with the current workspace
   acre clean            preview cleanup of merged work
+  acre land [part]      merge a finished part into its feature
   acre <target> -- CMD  run a command in an existing target
 
 Acre never runs repository setup scripts automatically and never recycles dirty or unverified work.";
@@ -96,6 +98,9 @@ enum Command {
     #[command(about = "Preview cleanup of merged workspaces and local branches")]
     Clean(CleanArgs),
 
+    #[command(about = "Merge a finished part into its feature and return the part's workspace")]
+    Land(LandArgs),
+
     #[command(about = "Install shell integration and create the user configuration")]
     Setup(SetupArgs),
 
@@ -137,12 +142,45 @@ enum Command {
 #[derive(Debug, Args)]
 struct NewArgs {
     branch: String,
+    #[command(flatten)]
+    base: NewBranchArgs,
+    #[arg(long)]
+    stay: bool,
+}
+
+// Shared by `new` and `acquire --new`.
+#[derive(Debug, Args)]
+struct NewBranchArgs {
     #[arg(long, value_name = "REF")]
     from: Option<String>,
     #[arg(long)]
     fresh: bool,
-    #[arg(long)]
-    stay: bool,
+    /// Make this a feature: a long-lived branch that parts start from and land back into.
+    #[arg(long, conflicts_with = "part_of")]
+    feature: bool,
+    /// Start a part of FEATURE from its tip; `acre land` merges it back.
+    #[arg(long, value_name = "FEATURE", conflicts_with_all = ["from", "fresh"])]
+    part_of: Option<String>,
+}
+
+impl NewBranchArgs {
+    fn options(self) -> NewBranchOptions {
+        let lineage = match self.part_of {
+            Some(feature) => Some(Lineage::PartOf(feature)),
+            None => self.feature.then_some(Lineage::Feature),
+        };
+        NewBranchOptions {
+            from: self.from,
+            fresh: self.fresh,
+            lineage,
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+struct LandArgs {
+    /// The part to land; defaults to the current workspace's branch.
+    part: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -180,10 +218,8 @@ struct AcquireArgs {
     pid: Option<u32>,
     #[arg(long)]
     new: bool,
-    #[arg(long)]
-    from: Option<String>,
-    #[arg(long)]
-    fresh: bool,
+    #[command(flatten)]
+    base: NewBranchArgs,
 }
 
 #[derive(Debug, Args)]
@@ -321,20 +357,23 @@ fn dispatch(context: &CommandContext, cli: Cli) -> Result<i32> {
     match cli.command {
         None => commands::open::run(context, cli.target.as_deref(), &cli.program),
         Some(Command::New(args)) => {
-            commands::new::run(context, &args.branch, args.from.as_deref(), args.fresh, args.stay)
+            commands::new::run(context, &args.branch, &args.base.options(), args.stay)
         }
         Some(Command::Done(args)) => commands::done::run(context, args.target.as_deref()),
         Some(Command::Clean(args)) => commands::clean::run(context, args.base.as_deref(), args.yes),
+        Some(Command::Land(args)) => commands::land::run(context, args.part.as_deref()),
         Some(Command::Setup(args)) => commands::setup::run(context, args.shell, args.yes),
-        Some(Command::Acquire(args)) => commands::machine::acquire(
-            context,
-            &args.target,
-            &args.holder,
-            args.pid,
-            args.new,
-            args.from.as_deref(),
-            args.fresh,
-        ),
+        Some(Command::Acquire(args)) => {
+            if !args.new && (args.base.feature || args.base.part_of.is_some()) {
+                return Err(AcreError::new(
+                    "ACRE_INVALID_ARGUMENT",
+                    "--feature and --part-of create a branch, so they need --new.",
+                    exit::USAGE,
+                ));
+            }
+            let new = args.new.then(|| args.base.options());
+            commands::machine::acquire(context, &args.target, &args.holder, args.pid, new.as_ref())
+        }
         Some(Command::Release(args)) => commands::machine::release(context, &args.lease_id, args.keep_active),
         Some(Command::System(args)) => match args.command {
             SystemCommand::Warm { slots } => commands::system::warm(context, slots),

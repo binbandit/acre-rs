@@ -30,6 +30,17 @@ pub struct ResolvedTarget {
     pub remote: Option<String>,
     pub base_ref: Option<String>,
     pub pull_request: Option<PullRequestTarget>,
+    /// For a new branch: the feature relationship recorded when its workspace opens.
+    pub lineage: Option<Lineage>,
+}
+
+/// How a new branch relates to a feature.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lineage {
+    /// A long-lived branch that parts start from and land back into.
+    Feature,
+    /// A branch started from this feature's tip, to be landed back into it.
+    PartOf(String),
 }
 
 impl ResolvedTarget {
@@ -51,6 +62,7 @@ impl ResolvedTarget {
             remote: None,
             base_ref: None,
             pull_request: None,
+            lineage: None,
         }
     }
 }
@@ -271,12 +283,24 @@ fn not_found(repository: &Repository, refs: &[GitRef], selector: &str, value: &s
     }))
 }
 
+/// What `acre new` and `acquire --new` were asked for, beyond the branch name.
+#[derive(Debug, Clone, Default)]
+pub struct NewBranchOptions {
+    pub from: Option<String>,
+    pub fresh: bool,
+    pub lineage: Option<Lineage>,
+}
+
+/// Resolves a branch to create. A part always starts from its feature's tip, so it takes no
+/// other base.
 pub fn resolve_new_target(
     repository: &Repository,
+    state: &RepositoryState,
     branch: &str,
-    from: Option<&str>,
-    fresh: bool,
+    options: &NewBranchOptions,
 ) -> Result<ResolvedTarget> {
+    let NewBranchOptions { from, fresh, lineage } = options;
+    let (from, fresh) = (from.as_deref(), *fresh);
     // Ask git rather than guessing the ref-name rules ourselves.
     if !validate_branch_name(&repository.top_level, branch)? {
         return Err(AcreError::new(
@@ -300,6 +324,19 @@ pub fn resolve_new_target(
         .with_details(serde_json::json!({ "branch": branch })));
     }
 
+    let from = match lineage {
+        Some(Lineage::PartOf(feature)) => {
+            if from.is_some() || fresh {
+                return Err(AcreError::new(
+                    "ACRE_INVALID_ARGUMENT",
+                    "A part always starts from its feature; drop --from and --fresh.",
+                    exit::USAGE,
+                ));
+            }
+            Some(open_feature(repository, state, feature)?)
+        }
+        _ => from,
+    };
     // "." means "from here", whatever commit this shell is standing on.
     let base_ref = if from == Some(".") {
         repository
@@ -350,7 +387,12 @@ pub fn resolve_new_target(
             )?;
         }
     }
-    let oid = resolve_oid(&repository.top_level, &base_ref)?.ok_or_else(|| {
+    // A part's base is the feature branch itself, never a tag that happens to share its name.
+    let lookup = match lineage {
+        Some(Lineage::PartOf(feature)) => format!("refs/heads/{feature}"),
+        _ => base_ref.clone(),
+    };
+    let oid = resolve_oid(&repository.top_level, &lookup)?.ok_or_else(|| {
         AcreError::new(
             "ACRE_BASE_NOT_FOUND",
             format!("Acre could not resolve the base {base_ref}."),
@@ -361,8 +403,34 @@ pub fn resolve_new_target(
     Ok(ResolvedTarget {
         local_branch: Some(branch.to_owned()),
         base_ref: Some(base_ref),
+        lineage: lineage.clone(),
         ..ResolvedTarget::new(TargetKind::NewBranch, branch, oid, TrustLevel::Trusted)
     })
+}
+
+/// The branch name of `feature`, once it is proven to be an open feature whose branch exists.
+fn open_feature<'a>(repository: &Repository, state: &RepositoryState, feature: &'a str) -> Result<&'a str> {
+    if state.feature(feature).is_none() {
+        return Err(AcreError::new(
+            "ACRE_NOT_A_FEATURE",
+            format!("{feature} is not a feature. Create one with acre new {feature} --feature."),
+            exit::NOT_FOUND,
+        )
+        .with_details(serde_json::json!({ "feature": feature })));
+    }
+    if !ref_exists(&repository.top_level, &format!("refs/heads/{feature}"))? {
+        return Err(feature_missing(feature));
+    }
+    Ok(feature)
+}
+
+pub fn feature_missing(feature: &str) -> AcreError {
+    AcreError::new(
+        "ACRE_FEATURE_MISSING",
+        format!("The feature branch {feature} no longer exists."),
+        exit::NOT_FOUND,
+    )
+    .with_details(serde_json::json!({ "feature": feature }))
 }
 
 fn from_stored(target: &StoredTarget, trust: TrustLevel) -> ResolvedTarget {

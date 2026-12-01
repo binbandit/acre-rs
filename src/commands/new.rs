@@ -5,21 +5,17 @@ use crate::commands::opened::{materialized_payload, navigate_to_materialized, re
 use crate::error::{Result, exit};
 use crate::git::repository::discover_repository;
 use crate::state::config::load_config;
+use crate::state::repository::load_repository_state;
 use crate::ui::output::Renderer;
 use crate::workspace::activate::materialize_workspace;
 use crate::workspace::lease::LeaseRequest;
-use crate::workspace::resolve::resolve_new_target;
+use crate::workspace::resolve::{NewBranchOptions, resolve_new_target};
 
-pub fn run(
-    context: &CommandContext,
-    branch: &str,
-    from: Option<&str>,
-    fresh: bool,
-    stay: bool,
-) -> Result<i32> {
+pub fn run(context: &CommandContext, branch: &str, options: &NewBranchOptions, stay: bool) -> Result<i32> {
     let config = load_config()?;
     let repository = discover_repository(&context.cwd)?;
-    let target = resolve_new_target(&repository, branch, from, fresh)?;
+    let state = load_repository_state(&config, &repository)?;
+    let target = resolve_new_target(&repository, &state, branch, options)?;
     // `--stay` means the shell isn't following, so nothing holds the workspace open.
     let lease = if stay || context.global.json {
         None

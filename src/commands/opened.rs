@@ -10,6 +10,7 @@ use crate::shell::navigation::{navigation_destination, record_shell_move, shell_
 use crate::ui::output::Renderer;
 use crate::util::{display_path, shell_quote};
 use crate::workspace::activate::MaterializedWorkspace;
+use crate::workspace::resolve::Lineage;
 
 pub fn navigate_to_materialized(
     context: &CommandContext,
@@ -84,6 +85,17 @@ pub fn render_materialized_summary(
             ));
             if let Some(base) = &result.target.base_ref {
                 renderer.line(format!("<dim>from {}</dim>", renderer.value(base)));
+            }
+            match &result.target.lineage {
+                Some(Lineage::Feature) => renderer.line(format!(
+                    "<dim>feature · start parts with</dim> <blue>{}</blue>",
+                    renderer.value(format!("acre new PART --part-of {}", result.target.display_name))
+                )),
+                Some(Lineage::PartOf(feature)) => renderer.line(format!(
+                    "<dim>part of {} · merge it back with</dim> <blue>acre land</blue>",
+                    renderer.value(feature)
+                )),
+                None => {}
             }
             renderer.line("");
         }

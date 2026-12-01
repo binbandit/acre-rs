@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::Result;
+use crate::error::{AcreError, Result, exit};
 use crate::git::runner::{RunOptions, decode_stdout, run_git, run_git_with};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -173,6 +173,18 @@ pub fn is_ancestor(cwd: &Path, head: &str, base: &str) -> Result<bool> {
         },
     )?;
     Ok(result.status == 0)
+}
+
+/// How many commits `head` has that `base` does not.
+pub fn count_commits_ahead(cwd: &Path, base: &str, head: &str) -> Result<u64> {
+    let result = run_git(cwd, &["rev-list", "--count", &format!("{base}..{head}")])?;
+    decode_stdout(&result).parse().map_err(|_| {
+        AcreError::new(
+            "ACRE_GIT_FAILED",
+            "git rev-list returned an unreadable count.",
+            exit::GIT,
+        )
+    })
 }
 
 #[cfg(test)]

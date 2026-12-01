@@ -133,6 +133,8 @@ pub fn branch_exists(repo: &Path, branch: &str) -> bool {
         "--quiet",
         &format!("refs/heads/{branch}"),
     ]))
+    // rev-parse prints the oid even with --quiet; keep it out of the test output.
+    .stdout(std::process::Stdio::null())
     .status()
     .expect("run git")
     .success()

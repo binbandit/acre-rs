@@ -7,8 +7,8 @@ use crate::error::{AcreError, Result, exit};
 use crate::git::repository::Repository;
 use crate::git::worktrees::GitWorktree;
 use crate::model::{
-    AcreConfig, RepositoryState, StoredTarget, TargetKind, TrustLevel, WorkspaceOwnership, WorkspaceRecord,
-    WorkspaceStatus,
+    AcreConfig, FeatureRecord, RepositoryState, StoredTarget, TargetKind, TrustLevel, WorkspaceOwnership,
+    WorkspaceRecord, WorkspaceStatus,
 };
 use crate::state::lock::{RepositoryLock, is_pid_alive};
 use crate::state::paths::{active_root, repository_lock_path, repository_state_path, slots_root};
@@ -104,6 +104,7 @@ pub fn empty_state(repository: &Repository) -> RepositoryState {
         slots: Vec::new(),
         workspaces: Vec::new(),
         leases: Vec::new(),
+        features: Vec::new(),
     }
 }
 
@@ -185,6 +186,26 @@ impl RepositoryState {
             }
             workspace.target.kind == target.kind && workspace.target.oid == target.oid
         })
+    }
+
+    /// The open feature named `branch`.
+    pub fn feature(&self, branch: &str) -> Option<&FeatureRecord> {
+        self.features.iter().find(|feature| feature.branch == branch)
+    }
+
+    /// The feature that `part` was created from and has not yet landed in.
+    pub fn feature_of(&self, part: &str) -> Option<&FeatureRecord> {
+        self.features
+            .iter()
+            .find(|feature| feature.parts.iter().any(|candidate| candidate == part))
+    }
+
+    /// Drops every record of `branch`: the feature it names, and its place as a part.
+    pub fn forget_branch(&mut self, branch: &str) {
+        self.features.retain(|feature| feature.branch != branch);
+        for feature in &mut self.features {
+            feature.parts.retain(|part| part != branch);
+        }
     }
 }
 
