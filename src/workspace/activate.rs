@@ -14,8 +14,8 @@ use crate::error::{AcreError, Result, exit};
 use crate::git::operations::{bind_target, delete_branch_if_expected, detach_workspace, reset_workspace};
 use crate::git::repository::Repository;
 use crate::model::{
-    AcreConfig, CloneMode, EnvironmentSnapshot, RepositoryState, StoredTarget, TargetKind, WorkspaceLease,
-    WorkspaceOwnership, WorkspaceRecord, WorkspaceSlot, WorkspaceStatus,
+    AcreConfig, CloneMode, EnvironmentSnapshot, FeatureRecord, RepositoryState, StoredTarget, TargetKind,
+    WorkspaceLease, WorkspaceOwnership, WorkspaceRecord, WorkspaceSlot, WorkspaceStatus,
 };
 use crate::state::index::remember_repository;
 use crate::state::paths::trash_root;
@@ -23,7 +23,7 @@ use crate::state::repository::{LockedRepository, save_repository_state};
 use crate::util::{canonical_or_absolute, now_iso, random_short};
 use crate::workspace::lease::{self, LeaseRequest};
 use crate::workspace::pool::{find_environment_source, idle_slot_count, select_slot};
-use crate::workspace::resolve::ResolvedTarget;
+use crate::workspace::resolve::{Lineage, ResolvedTarget, feature_missing};
 
 #[derive(Debug, Clone)]
 pub struct MaterializedWorkspace {
@@ -281,7 +281,7 @@ fn activate(
     slot.head = Some(target.oid.clone());
     slot.status = WorkspaceStatus::Active;
     slot.environment = Some(environment);
-    slot.last_used_at = timestamp;
+    slot.last_used_at = timestamp.clone();
     state.slots.push(slot);
     let active_key = canonical_or_absolute(active_path);
     state
@@ -289,10 +289,42 @@ fn activate(
         // A stale record for this path (a broken earlier activation) would shadow the new one.
         .retain(|candidate| canonical_or_absolute(&candidate.path) != active_key);
     state.workspaces.push(workspace.clone());
+    record_lineage(state, target, &timestamp)?;
     let lease = lease.map(|request| lease::acquire(state, &workspace.id, request));
     // Saved inside the fallible section on purpose: if this fails, the rollback still runs.
     save_repository_state(config, repository, state)?;
     Ok((workspace, lease))
+}
+
+/// Records a new feature, or a new part in its feature, in the same save as the workspace.
+fn record_lineage(state: &mut RepositoryState, target: &ResolvedTarget, timestamp: &str) -> Result<()> {
+    let Some(branch) = target.local_branch.as_ref() else {
+        return Ok(());
+    };
+    match &target.lineage {
+        None => {}
+        Some(Lineage::Feature) => {
+            // A leftover record for a deleted branch of the same name is not this feature.
+            state.forget_branch(branch);
+            state.features.push(FeatureRecord {
+                branch: branch.clone(),
+                start_oid: target.oid.clone(),
+                parts: Vec::new(),
+                created_at: timestamp.to_owned(),
+            });
+        }
+        Some(Lineage::PartOf(feature)) => {
+            state.forget_branch(branch);
+            // Checked again under the lock: the feature may have been cleaned up since resolving.
+            let record = state
+                .features
+                .iter_mut()
+                .find(|candidate| &candidate.branch == feature)
+                .ok_or_else(|| feature_missing(feature))?;
+            record.parts.push(branch.clone());
+        }
+    }
+    Ok(())
 }
 
 /// Scrubs a half-activated slot and removes any branch created for it.

@@ -56,6 +56,30 @@ This document uses semantic tags to describe intended terminal styling. The impl
 <dim>Warm workspace returned to the pool</dim>
 ```
 
+## Feature and part
+
+```text
+<bold><green>Created</green></bold> <blue>feature/refunds</blue>
+<dim>from origin/main</dim>
+<dim>feature · start parts with</dim> <blue>acre new PART --part-of feature/refunds</blue>
+```
+
+```text
+<bold><green>Created</green></bold> <blue>feature/refunds-api</blue>
+<dim>from feature/refunds</dim>
+<dim>part of feature/refunds · merge it back with</dim> <blue>acre land</blue>
+```
+
+## Landed part
+
+```text
+<bold><green>Landed</green></bold> <blue>feature/refunds-api</blue> into <blue>feature/refunds</blue>
+<dim>3 commits · merge 9c1e04ab</dim>
+
+<dim>Warm workspace returned to the pool</dim>
+<dim>Branch feature/refunds-api deleted; its commits are in the feature</dim>
+```
+
 ## Refused done
 
 ```text

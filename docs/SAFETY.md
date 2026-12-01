@@ -12,6 +12,12 @@ Only worktrees beneath Acre's configured repository `workspaces/` and `slots/` r
 
 `acre clean` previews cleanup; only `--yes` applies it. A local branch is eligible for deletion only when its tip is an ancestor of the selected base and it is no longer attached to a retained or external worktree. Default and base branches are protected. Ref deletion verifies both the branch tip and base tip in one Git transaction, refusing concurrent changes. Squash merges and closed pull requests are not sufficient evidence. Remote refs are never deleted. Workspace cleanup uses the return assessment and leaves the current workspace in place.
 
+## Landing parts
+
+`acre land` is the one place Acre merges. Every check runs before the merge: the part's workspace must pass the `done` assessment, the feature's workspace must be clean with no operation in progress and not held through `acquire`, and both must be Acre workspaces. A refused part is caught before Acre opens a workspace for the feature. A part branch is the feature branch's own commit, never a tag with the same name. Acre merges the exact commit it assessed. A conflict or any other stopped merge is aborted, so the feature is never left half merged; if the abort itself fails, Acre says so and leaves the merge for the user. The part branch is deleted only after its workspace is returned and only while it still points at the merged commit; until then the part stays recorded, so landing again finishes it.
+
+Cleanup never removes an unlanded part, and does not clean a feature while it has unlanded parts or no commits of its own. Feature and part records live in Acre state; losing that state turns them back into ordinary branches without touching any commit.
+
 ## No automatic repository execution
 
 Workspace preparation never runs package installation, build commands, checkout hooks, or code from `.acre.json`. Internal Git commands disable hooks and filesystem-monitor commands, ignore `GIT_DIR`, `GIT_WORK_TREE`, and the other repository-selecting variables Git exports to hooks, and never prompt for credentials. Git still uses locally configured filters, including Git LFS; the local Git configuration must be trusted. Explicit commands such as `acre <target> -- <command>` and `acre config edit` run only when requested.

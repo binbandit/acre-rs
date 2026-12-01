@@ -56,7 +56,7 @@ fn maintenance(context: &CommandContext, work: impl FnOnce() -> Result<()>) -> R
 
 pub fn complete(context: &CommandContext, token: &str) -> Result<i32> {
     // Subcommands a person types; hidden ones stay out of completion.
-    let mut values = ["new", "done", "clean", "setup", "-", "pr:"]
+    let mut values = ["new", "done", "clean", "land", "setup", "-", "pr:"]
         .into_iter()
         .map(ToOwned::to_owned)
         .collect::<BTreeSet<_>>();

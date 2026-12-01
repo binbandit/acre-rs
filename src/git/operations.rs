@@ -7,6 +7,7 @@ use crate::error::{AcreError, Result, exit};
 use crate::git::refs::GitRef;
 use crate::git::repository::Repository;
 use crate::git::runner::{ProcessResult, RunOptions, decode_stdout, run_git_with};
+use crate::git::status::in_progress_operation;
 use crate::model::{StoredTarget, TargetKind};
 use crate::util::ensure_directory;
 
@@ -158,6 +159,86 @@ pub fn delete_merged_branch(repository: &Repository, branch: &GitRef, base: &Git
     Ok(())
 }
 
+/// What merging a part into the branch checked out in a worktree did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeOutcome {
+    /// A merge commit now holds the part.
+    Merged { oid: String },
+    /// Everything in the part was already there; nothing changed.
+    UpToDate,
+    /// The merge stopped on these paths and was aborted, leaving the worktree as it was.
+    Conflicted { paths: Vec<String> },
+}
+
+/// Merges `oid` into the branch checked out at `worktree` as one merge commit, so each part
+/// stays visible and revertible in the feature's history. The caller has proved the worktree
+/// clean. A conflict is aborted before returning; nothing is left half merged.
+pub fn merge_commit(worktree: &Path, oid: &str, message: &str) -> Result<MergeOutcome> {
+    let before = head_oid(worktree)?;
+    let result = run_git_with(
+        worktree,
+        &["merge", "--no-ff", "--no-edit", "--quiet", "-m", message, oid],
+        RunOptions {
+            timeout: Some(GIT_TIMEOUT),
+            // Failures are sorted out below: a conflict, a refusal, a failed strategy (2), or a
+            // commit that could not be made.
+            accepted_statuses: &[0, 1, 2, 128],
+            ..RunOptions::default()
+        },
+    )?;
+    if result.status == 0 {
+        let after = head_oid(worktree)?;
+        return Ok(if after == before {
+            MergeOutcome::UpToDate
+        } else {
+            MergeOutcome::Merged { oid: after }
+        });
+    }
+    let stderr = String::from_utf8_lossy(&result.stderr).trim().to_owned();
+    if in_progress_operation(worktree)?.as_deref() != Some("merge") {
+        // Git refused before touching anything, such as an untracked file in the way.
+        return Err(merge_failed(&stderr));
+    }
+    let conflicted = git(worktree, &["diff", "--name-only", "--diff-filter=U", "-z"])?;
+    let paths = split_nul(&conflicted.stdout);
+    git(worktree, &["merge", "--abort"]).map_err(|error| {
+        AcreError::new(
+            "ACRE_MERGE_ABORT_FAILED",
+            format!(
+                "The merge stopped and Acre could not abort it; finish or abort it in {}: {}",
+                worktree.display(),
+                error.message
+            ),
+            exit::GIT,
+        )
+    })?;
+    // Stopped without conflicts, such as a missing committer identity: aborted, but not a conflict.
+    if paths.is_empty() {
+        return Err(merge_failed(&stderr));
+    }
+    Ok(MergeOutcome::Conflicted { paths })
+}
+
+fn merge_failed(stderr: &str) -> AcreError {
+    AcreError::new(
+        "ACRE_GIT_FAILED",
+        format!("git merge did not complete, and nothing was changed: {stderr}"),
+        exit::GIT,
+    )
+}
+
+fn head_oid(worktree: &Path) -> Result<String> {
+    Ok(decode_stdout(&git(worktree, &["rev-parse", "HEAD"])?))
+}
+
+fn split_nul(bytes: &[u8]) -> Vec<String> {
+    bytes
+        .split(|byte| *byte == 0)
+        .filter(|value| !value.is_empty())
+        .map(|value| String::from_utf8_lossy(value).into_owned())
+        .collect()
+}
+
 fn git(cwd: &Path, args: &[&str]) -> Result<ProcessResult> {
     run_git_with(
         cwd,
@@ -213,4 +294,15 @@ fn verify_bound_head(repository: &Repository, workspace_path: &Path, target: &St
         "expectedOid": target.oid,
         "actualOid": actual,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_nul_separated_paths() {
+        assert_eq!(split_nul(b"a.txt\0dir/b c.txt\0"), ["a.txt", "dir/b c.txt"]);
+        assert!(split_nul(b"").is_empty());
+    }
 }

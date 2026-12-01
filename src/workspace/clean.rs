@@ -8,7 +8,7 @@ use crate::git::operations::{delete_merged_branch, remove_worktree};
 use crate::git::refs::{GitRef, GitRefKind, is_ancestor, list_refs};
 use crate::git::repository::Repository;
 use crate::git::status::in_progress_operation;
-use crate::model::{AcreConfig, WorkspaceOwnership};
+use crate::model::{AcreConfig, RepositoryState, WorkspaceOwnership};
 use crate::state::repository::LockedRepository;
 use crate::util::{canonical_or_absolute, is_inside};
 use crate::workspace::assess::{AssessOptions, assess_workspace, checked_out_plan};
@@ -110,6 +110,13 @@ pub fn clean_repository(
             branch: workspace.target.local_branch.clone(),
             reason: None,
         };
+        let open_feature = locked
+            .repository
+            .worktree_at(&workspace.path)
+            .and_then(|worktree| {
+                let branch = worktree.branch.as_deref()?;
+                open_feature_reason(&locked.state, branch, &worktree.head)
+            });
         let reason = match locked.repository.worktree_at(&workspace.path) {
             None => Some("worktree registration is missing".to_owned()),
             Some(worktree)
@@ -128,6 +135,7 @@ pub fn clean_repository(
             {
                 Some("current workspace; run cleanup from the primary checkout".to_owned())
             }
+            Some(_) if open_feature.is_some() => open_feature,
             Some(worktree) if !is_ancestor(&locked.repository.top_level, &worktree.head, &base.oid)? => {
                 Some(format!("not merged into {}", report.base))
             }
@@ -246,7 +254,10 @@ pub fn clean_repository(
             workspace.target.local_branch.as_deref() == Some(&reference.short_name)
                 && !released.contains(&canonical_or_absolute(&workspace.path))
         });
-        let reason = if in_use {
+        let open_feature = open_feature_reason(&locked.state, &reference.short_name, &reference.oid);
+        let reason = if open_feature.is_some() {
+            open_feature
+        } else if in_use {
             Some("branch still belongs to a retained or external worktree".to_owned())
         } else if operation {
             Some("a Git operation is in progress in this repository".to_owned())
@@ -259,9 +270,50 @@ pub fn clean_repository(
         } else {
             None
         };
+        if apply && reason.is_none() {
+            locked.state.forget_branch(&reference.short_name);
+        }
         report.record(item, reason);
     }
+    if apply {
+        // Features and parts whose branches were deleted outside Acre: their records point at nothing.
+        let local: BTreeSet<&str> = refs
+            .iter()
+            .filter(|reference| reference.kind == GitRefKind::Local)
+            .map(|reference| reference.short_name.as_str())
+            .collect();
+        forget_missing_branches(&mut locked.state, &local);
+        locked.save(config)?;
+    }
     Ok(report)
+}
+
+/// Why cleanup keeps a feature or part it would otherwise treat as merged: it is still being
+/// built. A part finishes by landing. A feature, once its own commits are merged and no part
+/// is left to land, is cleaned like any branch.
+fn open_feature_reason(state: &RepositoryState, branch: &str, tip: &str) -> Option<String> {
+    if let Some(feature) = state.feature_of(branch) {
+        // A fresh part sits on an ancestor of the base too; landing, not cleanup, finishes it.
+        return Some(format!("unlanded part of {}", feature.branch));
+    }
+    let feature = state.feature(branch)?;
+    if !feature.parts.is_empty() {
+        return Some(format!(
+            "feature with unlanded parts: {}",
+            feature.parts.join(", ")
+        ));
+    }
+    // A feature fresh from its base is trivially "merged"; that is not finished work.
+    (feature.start_oid == tip).then(|| "feature has no commits of its own yet".to_owned())
+}
+
+fn forget_missing_branches(state: &mut RepositoryState, local: &BTreeSet<&str>) {
+    state
+        .features
+        .retain(|feature| local.contains(feature.branch.as_str()));
+    for feature in &mut state.features {
+        feature.parts.retain(|part| local.contains(part.as_str()));
+    }
 }
 
 fn cleanup_base<'a>(
@@ -294,4 +346,65 @@ fn cleanup_base<'a>(
             exit::USAGE,
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::FeatureRecord;
+
+    fn state_with(features: Vec<FeatureRecord>) -> RepositoryState {
+        let mut state: RepositoryState = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1,
+            "repositoryId": "id",
+            "repositoryCommonDir": "/repo/.git",
+            "repositoryName": "repo",
+            "updatedAt": "2026-01-01T00:00:00Z",
+        }))
+        .unwrap();
+        state.features = features;
+        state
+    }
+
+    fn feature(branch: &str, start: &str, parts: &[&str]) -> FeatureRecord {
+        FeatureRecord {
+            branch: branch.to_owned(),
+            start_oid: start.to_owned(),
+            parts: parts.iter().map(|part| (*part).to_owned()).collect(),
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+        }
+    }
+
+    #[test]
+    fn keeps_features_that_are_still_being_built() {
+        let state = state_with(vec![
+            feature("big", "aaa", &["big-api"]),
+            feature("empty", "bbb", &[]),
+        ]);
+        assert_eq!(
+            open_feature_reason(&state, "big", "ccc").as_deref(),
+            Some("feature with unlanded parts: big-api")
+        );
+        assert_eq!(
+            open_feature_reason(&state, "empty", "bbb").as_deref(),
+            Some("feature has no commits of its own yet")
+        );
+        // Its own commits, nothing left to land: an ordinary branch as far as cleanup goes.
+        assert_eq!(open_feature_reason(&state, "empty", "ccc"), None);
+        assert_eq!(
+            open_feature_reason(&state, "big-api", "aaa").as_deref(),
+            Some("unlanded part of big")
+        );
+        assert_eq!(open_feature_reason(&state, "main", "aaa"), None);
+    }
+
+    #[test]
+    fn forgets_features_and_parts_whose_branches_are_gone() {
+        let mut state = state_with(vec![
+            feature("big", "aaa", &["big-api", "big-ui"]),
+            feature("gone", "bbb", &["orphan"]),
+        ]);
+        forget_missing_branches(&mut state, &BTreeSet::from(["big", "big-ui", "orphan"]));
+        assert_eq!(state.features, vec![feature("big", "aaa", &["big-ui"])]);
+    }
 }

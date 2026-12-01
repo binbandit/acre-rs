@@ -72,6 +72,24 @@ pub fn inspect(context: &CommandContext) -> Result<i32> {
             renderer.value(display_path(&workspace.path))
         ));
     }
+    if !state.features.is_empty() {
+        renderer.line("");
+        renderer.line("Features");
+    }
+    for feature in &state.features {
+        let parts = match feature.parts.len() {
+            0 => "no unlanded parts".to_owned(),
+            1 => "1 unlanded part".to_owned(),
+            count => format!("{count} unlanded parts"),
+        };
+        renderer.line(format!(
+            "  <blue>{}</blue>  {parts}",
+            renderer.value(&feature.branch)
+        ));
+        for part in &feature.parts {
+            renderer.line(format!("    {}", renderer.value(part)));
+        }
+    }
     renderer.line("");
     renderer.line("Warm slots");
     let idle = state

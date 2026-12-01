@@ -115,6 +115,22 @@ pub struct RepositoryState {
     pub workspaces: Vec<WorkspaceRecord>,
     #[serde(default)]
     pub leases: Vec<WorkspaceLease>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<FeatureRecord>,
+}
+
+// A long-lived branch that part branches start from and land back into. Keyed by branch name,
+// not workspace: its workspace can come and go while the feature stays open.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FeatureRecord {
+    pub branch: String,
+    // Where the feature began; until its tip moves it has no work of its own to call merged.
+    pub start_oid: String,
+    // Parts created with `--part-of` and not yet landed.
+    #[serde(default)]
+    pub parts: Vec<String>,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -190,6 +206,9 @@ pub struct PendingDoneOperation {
     pub original_directory: Option<PathBuf>,
     pub current_session_id: Option<String>,
     pub created_at: String,
+    // Set by `land`: the branch was merged into its feature, so it goes once the workspace has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_branch: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -47,6 +47,36 @@ acre --json acquire feature/new-work \
 
 Unknown targets without `--new` fail and never create a branch.
 
+`--feature` records the new branch as a feature. `--part-of <feature>` starts the branch from that feature's tip and records it as a part; it cannot be combined with `--from` or `--fresh`. Both require `--new`.
+
+## Land
+
+```bash
+acre --json release --lease-id <id>
+acre --json land feature/refunds-api
+```
+
+Release the part's lease first: a part still held by another client is refused, and so is a feature held through `acquire` (`ACRE_FEATURE_HELD`). Run `land` from outside the part's workspace. Success fields:
+
+```json
+{
+  "ok": true,
+  "action": "land",
+  "part": "feature/refunds-api",
+  "feature": "feature/refunds",
+  "featurePath": "/absolute/path",
+  "partOid": "sha",
+  "mergeOid": "sha",
+  "commits": 3,
+  "workspace": "returned",
+  "pooled": true,
+  "reasons": [],
+  "branchDeleted": true
+}
+```
+
+`workspace` is `none` when nothing had the part checked out. A refused part returns `ok: false`, `retained: true`, and the assessment, like `done`. A conflict fails with `ACRE_LAND_CONFLICT` and the conflicting paths in `details.paths`; nothing is changed.
+
 ## Release
 
 ```bash
