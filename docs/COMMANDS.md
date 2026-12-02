@@ -54,7 +54,8 @@ Merges a part into its feature, then finishes the part. Defaults to the branch c
 3. the part's workspace must pass the same assessment as done (checked before anything is opened)
 4. the feature's workspace must be clean, with no operation in progress and no acquire lease
    and no ignored file at a path the part tracks
-5. git merge --no-ff of the part's assessed commit, message "Land <part> into <feature>"
+5. git merge --no-ff --commit of the part's assessed commit, message "Land <part> into <feature>",
+   ignoring the feature's branch.<name>.mergeOptions
 6. the part's workspace is returned and its branch deleted if it still points at that commit
 ```
 
