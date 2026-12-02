@@ -479,3 +479,22 @@ fn landing_commits_the_merge_even_when_the_feature_asks_git_not_to() {
         assert!(!Path::new(&git_dir).join("MERGE_HEAD").exists(), "{options}");
     }
 }
+
+#[test]
+fn a_plain_branch_reusing_a_deleted_parts_name_is_not_that_part() {
+    let f = Fixture::new();
+    let feature = create(&f, &["big", "--feature"]);
+    let part = create(&f, &["part", "--part-of", "big"]);
+    assert_eq!(f.json(&["--json", "done", part.to_str().unwrap()])["ok"], true);
+    git(&f.repo, &["branch", "-D", "part"]);
+
+    let unrelated = create(&f, &["part"]);
+    commit(&unrelated, "unrelated.txt", "unrelated\n");
+    assert_eq!(features(&f)[0]["parts"], serde_json::json!([]));
+
+    let (code, refused) = land(&f, "part");
+    assert_eq!(code, Some(2), "{refused}");
+    assert_eq!(refused["error"]["code"], "ACRE_NOT_A_PART", "{refused}");
+    assert!(branch_exists(&f.repo, "part"));
+    assert!(!feature.join("unrelated.txt").exists());
+}

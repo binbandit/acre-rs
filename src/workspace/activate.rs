@@ -296,12 +296,17 @@ fn activate(
     Ok((workspace, lease))
 }
 
-/// Records a new feature, or a new part in its feature, in the same save as the workspace.
+/// Records a new feature, or a new part in its feature, in the same save as the workspace, and
+/// drops any lineage left over from a deleted branch the new one reuses the name of.
 fn record_lineage(state: &mut RepositoryState, target: &ResolvedTarget, timestamp: &str) -> Result<()> {
     let Some(branch) = target.local_branch.as_ref() else {
         return Ok(());
     };
     match &target.lineage {
+        // A branch Acre just created is new, whatever a deleted branch of that name once was.
+        None if matches!(target.kind, TargetKind::NewBranch | TargetKind::RemoteBranch) => {
+            state.forget_branch(branch);
+        }
         None => {}
         Some(Lineage::Feature) => {
             // A leftover record for a deleted branch of the same name is not this feature.
