@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::error::{AcreError, Result, exit};
-use crate::git::refs::GitRef;
+use crate::git::refs::{GitRef, is_ancestor};
 use crate::git::repository::Repository;
 use crate::git::runner::{ProcessResult, RunOptions, decode_stdout, run_git_with};
 use crate::git::status::in_progress_operation;
@@ -172,16 +172,24 @@ pub enum MergeOutcome {
     Conflicted { paths: Vec<String> },
 }
 
-/// Merges `oid` into the branch checked out at `worktree` as one merge commit, so each part
+/// Merges `oid` into `branch`, checked out at `worktree`, as one merge commit, so each part
 /// stays visible and revertible in the feature's history. The caller has proved the worktree
-/// clean. A conflict is aborted before returning; nothing is left half merged.
-pub fn merge_commit(worktree: &Path, oid: &str, message: &str) -> Result<MergeOutcome> {
+/// clean. A conflict, or a merge Git stopped short of committing, is undone before returning;
+/// nothing is left half merged.
+pub fn merge_commit(worktree: &Path, branch: &str, oid: &str, message: &str) -> Result<MergeOutcome> {
     let before = head_oid(worktree)?;
+    // `branch.<name>.mergeOptions` could add --no-commit or --squash and leave the part only in
+    // the index. Clearing it, then asking for a commit outright, keeps the user's options out.
+    let ignore_merge_options = format!("branch.{branch}.mergeOptions=");
     let result = run_git_with(
         worktree,
         &[
+            "-c",
+            &ignore_merge_options,
             "merge",
             "--no-ff",
+            "--commit",
+            "--no-squash",
             "--no-edit",
             "--quiet",
             // Honoured by the recursive strategy only; ignored_paths_merge_would_overwrite
@@ -201,11 +209,28 @@ pub fn merge_commit(worktree: &Path, oid: &str, message: &str) -> Result<MergeOu
     )?;
     if result.status == 0 {
         let after = head_oid(worktree)?;
-        return Ok(if after == before {
-            MergeOutcome::UpToDate
-        } else {
-            MergeOutcome::Merged { oid: after }
-        });
+        // Success means a commit that holds the part. Anything else would let the caller delete
+        // the part branch while its work sits only in an index.
+        let pending = in_progress_operation(worktree)?.is_some();
+        if !pending && is_ancestor(worktree, oid, &after)? {
+            return Ok(if after == before {
+                MergeOutcome::UpToDate
+            } else {
+                MergeOutcome::Merged { oid: after }
+            });
+        }
+        if after == before {
+            undo_merge(worktree, pending)?;
+            return Err(merge_failed("Git did not commit the merge."));
+        }
+        return Err(AcreError::new(
+            "ACRE_GIT_FAILED",
+            format!(
+                "git merge made a commit that does not hold the part; check {} before landing again.",
+                worktree.display()
+            ),
+            exit::GIT,
+        ));
     }
     let stderr = String::from_utf8_lossy(&result.stderr).trim().to_owned();
     if in_progress_operation(worktree)?.as_deref() != Some("merge") {
@@ -214,17 +239,7 @@ pub fn merge_commit(worktree: &Path, oid: &str, message: &str) -> Result<MergeOu
     }
     let conflicted = git(worktree, &["diff", "--name-only", "--diff-filter=U", "-z"])?;
     let paths = split_nul(&conflicted.stdout);
-    git(worktree, &["merge", "--abort"]).map_err(|error| {
-        AcreError::new(
-            "ACRE_MERGE_ABORT_FAILED",
-            format!(
-                "The merge stopped and Acre could not abort it; finish or abort it in {}: {}",
-                worktree.display(),
-                error.message
-            ),
-            exit::GIT,
-        )
-    })?;
+    undo_merge(worktree, true)?;
     // Stopped without conflicts, such as a missing committer identity: aborted, but not a conflict.
     if paths.is_empty() {
         return Err(merge_failed(&stderr));
@@ -280,6 +295,29 @@ pub fn ignored_paths_merge_would_overwrite(worktree: &Path, oid: &str) -> Result
             })
         })
         .collect())
+}
+
+/// Puts a stopped merge back to HEAD. The caller proved the worktree clean before merging, so
+/// nothing of the user's is lost.
+fn undo_merge(worktree: &Path, in_progress: bool) -> Result<()> {
+    // A squash leaves no MERGE_HEAD for --abort to find; reset --merge undoes it the same way.
+    let args: &[&str] = if in_progress {
+        &["merge", "--abort"]
+    } else {
+        &["reset", "--merge"]
+    };
+    git(worktree, args).map_err(|error| {
+        AcreError::new(
+            "ACRE_MERGE_ABORT_FAILED",
+            format!(
+                "The merge stopped and Acre could not abort it; finish or abort it in {}: {}",
+                worktree.display(),
+                error.message
+            ),
+            exit::GIT,
+        )
+    })?;
+    Ok(())
 }
 
 fn merge_failed(stderr: &str) -> AcreError {

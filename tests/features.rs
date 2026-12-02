@@ -457,3 +457,25 @@ fn landing_refuses_to_overwrite_an_ignored_file_the_part_starts_tracking() {
         "SECRET=template\n"
     );
 }
+
+#[test]
+fn landing_commits_the_merge_even_when_the_feature_asks_git_not_to() {
+    for options in ["--no-commit", "--squash"] {
+        let f = Fixture::new();
+        let feature = create(&f, &["big", "--feature"]);
+        let part = create(&f, &["part", "--part-of", "big"]);
+        commit(&part, "part.txt", "part\n");
+        let part_oid = git_output(&part, &["rev-parse", "HEAD"]);
+        git(&f.repo, &["config", "branch.big.mergeOptions", options]);
+
+        let (code, landed) = land(&f, "part");
+        assert_eq!(code, Some(0), "{options}: {landed}");
+        assert_ne!(landed["mergeOid"], Value::Null, "{options}: {landed}");
+        assert_eq!(landed["branchDeleted"], true, "{options}: {landed}");
+        // The part's commit is in the feature's history, not only in its index.
+        git(&feature, &["merge-base", "--is-ancestor", &part_oid, "HEAD"]);
+        assert_eq!(git_output(&feature, &["status", "--porcelain"]), "", "{options}");
+        let git_dir = git_output(&feature, &["rev-parse", "--absolute-git-dir"]);
+        assert!(!Path::new(&git_dir).join("MERGE_HEAD").exists(), "{options}");
+    }
+}

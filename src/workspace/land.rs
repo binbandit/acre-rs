@@ -231,7 +231,12 @@ pub fn land_part(
 
     let commits = count_commits_ahead(&top_level, &feature_oid, &part_oid)?;
     // Merge the exact commit that was assessed, even if the branch moves meanwhile.
-    let merge_oid = match merge_commit(&feature_path, &part_oid, &format!("Land {part} into {feature}"))? {
+    let merge_oid = match merge_commit(
+        &feature_path,
+        &feature,
+        &part_oid,
+        &format!("Land {part} into {feature}"),
+    )? {
         MergeOutcome::Merged { oid } => Some(oid),
         MergeOutcome::UpToDate => None,
         MergeOutcome::Conflicted { paths } => return Err(conflict(part, &feature, paths)),
