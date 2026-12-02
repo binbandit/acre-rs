@@ -1,5 +1,7 @@
 //! The Git mutations Acre performs: worktree lifecycle, branch binding, fetches.
 
+use std::collections::BTreeSet;
+use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
@@ -177,7 +179,18 @@ pub fn merge_commit(worktree: &Path, oid: &str, message: &str) -> Result<MergeOu
     let before = head_oid(worktree)?;
     let result = run_git_with(
         worktree,
-        &["merge", "--no-ff", "--no-edit", "--quiet", "-m", message, oid],
+        &[
+            "merge",
+            "--no-ff",
+            "--no-edit",
+            "--quiet",
+            // Honoured by the recursive strategy only; ignored_paths_merge_would_overwrite
+            // covers ort, Git's default.
+            "--no-overwrite-ignore",
+            "-m",
+            message,
+            oid,
+        ],
         RunOptions {
             timeout: Some(GIT_TIMEOUT),
             // Failures are sorted out below: a conflict, a refusal, a failed strategy (2), or a
@@ -217,6 +230,56 @@ pub fn merge_commit(worktree: &Path, oid: &str, message: &str) -> Result<MergeOu
         return Err(merge_failed(&stderr));
     }
     Ok(MergeOutcome::Conflicted { paths })
+}
+
+/// Paths `oid` tracks that already exist, untracked, in `worktree`. The caller has proved the
+/// worktree clean, so each one is ignored, such as a local `.env`. Merging `oid` would overwrite
+/// them without a word: Git's default strategy, ort, does not honour `--no-overwrite-ignore`.
+pub fn ignored_paths_merge_would_overwrite(worktree: &Path, oid: &str) -> Result<Vec<String>> {
+    // Every path a merge could add is in `oid` but not in HEAD.
+    let added = git(
+        worktree,
+        &[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=A",
+            "-z",
+            "HEAD",
+            oid,
+        ],
+    )?;
+    let mut present = BTreeSet::new();
+    for path in split_nul(&added.stdout) {
+        // A file where the part needs a directory is in the way too.
+        for (index, _) in path.match_indices('/') {
+            let parent = &path[..index];
+            if fs::symlink_metadata(worktree.join(parent)).is_ok_and(|metadata| !metadata.is_dir()) {
+                present.insert(parent.to_owned());
+            }
+        }
+        if fs::symlink_metadata(worktree.join(&path)).is_ok() {
+            present.insert(path);
+        }
+    }
+    if present.is_empty() {
+        return Ok(Vec::new());
+    }
+    // What HEAD tracks there is an ordinary merge, which Git handles or reports as a conflict.
+    let mut args = vec!["--literal-pathspecs", "ls-files", "-z", "--"];
+    args.extend(present.iter().map(String::as_str));
+    let tracked = split_nul(&git(worktree, &args)?.stdout);
+    Ok(present
+        .into_iter()
+        .filter(|path| {
+            !tracked.iter().any(|file| {
+                file == path
+                    || file
+                        .strip_prefix(path.as_str())
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
+        })
+        .collect())
 }
 
 fn merge_failed(stderr: &str) -> AcreError {

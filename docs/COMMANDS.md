@@ -53,13 +53,14 @@ Merges a part into its feature, then finishes the part. Defaults to the branch c
 2. the feature is opened in a workspace if nothing has it checked out
 3. the part's workspace must pass the same assessment as done (checked before anything is opened)
 4. the feature's workspace must be clean, with no operation in progress and no acquire lease
+   and no ignored file at a path the part tracks
 5. git merge --no-ff of the part's assessed commit, message "Land <part> into <feature>"
 6. the part's workspace is returned and its branch deleted if it still points at that commit
 ```
 
 A shell standing in the feature does not block landing; a lease taken with `acquire` does. The part stays recorded until its branch is deleted: if its workspace cannot be returned right after the merge, running `acre land` again finishes it without a second merge.
 
-Both checkouts must be Acre workspaces; a part or feature checked out in the primary or an external worktree is refused. A part with nothing new finishes without a merge commit. A conflict aborts the merge and exits 5 with the conflicting paths in `details.paths`; merge the feature into the part, resolve and commit there, then land again. Run from inside the part with shell integration, the shell moves to the same subdirectory of the feature (or its root) before the part is returned. In JSON mode, run it from outside the part.
+Both checkouts must be Acre workspaces; a part or feature checked out in the primary or an external worktree is refused. A part with nothing new finishes without a merge commit. A conflict aborts the merge and exits 5 with the conflicting paths in `details.paths`; merge the feature into the part, resolve and commit there, then land again. A part that starts tracking a path the feature's workspace has as an ignored file, such as a local `.env`, is refused with `ACRE_LAND_OVERWRITES_IGNORED` and those paths, because the merge would overwrite the file; move it out of the way, then land again. Run from inside the part with shell integration, the shell moves to the same subdirectory of the feature (or its root) before the part is returned. In JSON mode, run it from outside the part.
 
 JSON output contains `part`, `feature`, `featurePath`, `partOid`, `mergeOid` (null when nothing was merged), `commits`, `workspace` (`returned`, `retained`, or `none`), `pooled`, `reasons` for a retained workspace, and `branchDeleted`.
 

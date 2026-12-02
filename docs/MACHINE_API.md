@@ -75,7 +75,7 @@ Release the part's lease first: a part still held by another client is refused, 
 }
 ```
 
-`workspace` is `none` when nothing had the part checked out. A refused part returns `ok: false`, `retained: true`, and the assessment, like `done`. A conflict fails with `ACRE_LAND_CONFLICT` and the conflicting paths in `details.paths`; nothing is changed.
+`workspace` is `none` when nothing had the part checked out. A refused part returns `ok: false`, `retained: true`, and the assessment, like `done`. A conflict fails with `ACRE_LAND_CONFLICT` and the conflicting paths in `details.paths`; nothing is changed. A part that tracks paths the feature's workspace holds as ignored files fails with `ACRE_LAND_OVERWRITES_IGNORED` and those paths in `details.paths`; nothing is changed.
 
 ## Release
 

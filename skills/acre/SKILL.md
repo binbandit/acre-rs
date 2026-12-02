@@ -57,7 +57,7 @@ The feature must already exist (`acre new feature/refunds --feature`). Commit th
 acre -C /path/to/repo --json land feature/refunds-api
 ```
 
-Landing merges the part into the feature as one merge commit, returns the part's workspace, and deletes the part branch. It refuses uncommitted work, a part another client still holds, or a feature that is dirty or still acquired by someone, so release your own lease on the feature before landing into it. On `ACRE_LAND_CONFLICT`, merge the feature into the part in the part's workspace, resolve, commit, and land again. The feature branch is what gets pushed and opened as the single pull request.
+Landing merges the part into the feature as one merge commit, returns the part's workspace, and deletes the part branch. It refuses uncommitted work, a part another client still holds, or a feature that is dirty or still acquired by someone, so release your own lease on the feature before landing into it. On `ACRE_LAND_CONFLICT`, merge the feature into the part in the part's workspace, resolve, commit, and land again. On `ACRE_LAND_OVERWRITES_IGNORED`, the part tracks files that are ignored local files in the feature's workspace; move them aside there, then land again. The feature branch is what gets pushed and opened as the single pull request.
 
 ### Work in the returned path
 
