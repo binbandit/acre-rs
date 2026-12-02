@@ -411,3 +411,49 @@ fn landing_guards_the_feature_and_its_parts() {
         "{worktrees}"
     );
 }
+
+#[test]
+fn landing_refuses_to_overwrite_an_ignored_file_the_part_starts_tracking() {
+    let f = Fixture::new();
+    fs::write(f.repo.join(".gitignore"), "node_modules\nlocal.env\n").unwrap();
+    git(&f.repo, &["commit", "-qam", "ignore local.env"]);
+    let feature = create(&f, &["big", "--feature"]);
+    let part = create(&f, &["part", "--part-of", "big"]);
+    fs::write(feature.join("local.env"), "SECRET=mine\n").unwrap();
+    fs::create_dir(feature.join("node_modules")).unwrap();
+    fs::write(feature.join("node_modules/cache"), "built\n").unwrap();
+    fs::write(part.join("local.env"), "SECRET=template\n").unwrap();
+    fs::create_dir(part.join("node_modules")).unwrap();
+    fs::write(part.join("node_modules/cache"), "vendored\n").unwrap();
+    git(&part, &["add", "-f", "local.env", "node_modules/cache"]);
+    git(&part, &["commit", "-qm", "track local.env and a vendored file"]);
+    let feature_head = git_output(&feature, &["rev-parse", "HEAD"]);
+
+    let (code, refused) = land(&f, "part");
+    assert_eq!(code, Some(6), "{refused}");
+    assert_eq!(
+        refused["error"]["code"], "ACRE_LAND_OVERWRITES_IGNORED",
+        "{refused}"
+    );
+    assert_eq!(
+        refused["error"]["details"]["paths"],
+        serde_json::json!(["local.env", "node_modules/cache"])
+    );
+    assert_eq!(
+        fs::read_to_string(feature.join("local.env")).unwrap(),
+        "SECRET=mine\n"
+    );
+    assert_eq!(git_output(&feature, &["rev-parse", "HEAD"]), feature_head);
+    assert!(branch_exists(&f.repo, "part"));
+    assert!(part.join(".git").exists());
+
+    // Moved out of the way, the part lands.
+    fs::remove_file(feature.join("local.env")).unwrap();
+    fs::remove_dir_all(feature.join("node_modules")).unwrap();
+    let (code, landed) = land(&f, "part");
+    assert_eq!(code, Some(0), "{landed}");
+    assert_eq!(
+        fs::read_to_string(feature.join("local.env")).unwrap(),
+        "SECRET=template\n"
+    );
+}

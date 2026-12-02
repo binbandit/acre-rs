@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use crate::error::{AcreError, Result, exit};
-use crate::git::operations::{MergeOutcome, delete_branch_if_expected, merge_commit};
+use crate::git::operations::{
+    MergeOutcome, delete_branch_if_expected, ignored_paths_merge_would_overwrite, merge_commit,
+};
 use crate::git::refs::{count_commits_ahead, ref_exists, resolve_oid};
 use crate::git::repository::Repository;
 use crate::git::status::{in_progress_operation, read_status};
@@ -217,6 +219,11 @@ pub fn land_part(
         .with_details(serde_json::json!({ "feature": feature, "path": feature_path })));
     }
 
+    let overwritten = ignored_paths_merge_would_overwrite(&feature_path, &part_oid)?;
+    if !overwritten.is_empty() {
+        return Err(overwrites_ignored(part, &feature, &feature_path, overwritten));
+    }
+
     let part_workspace = match assess_part(config, &locked.repository, &locked.state, part, options)? {
         PartCheck::Ready(workspace) => workspace,
         PartCheck::Refused(assessment) => return Ok(LandOutcome::Refused(assessment)),
@@ -323,14 +330,29 @@ fn owned_checkout<'a>(
     }
 }
 
-fn conflict(part: &str, feature: &str, paths: Vec<String>) -> AcreError {
+fn overwrites_ignored(part: &str, feature: &str, feature_path: &Path, paths: Vec<String>) -> AcreError {
+    AcreError::new(
+        "ACRE_LAND_OVERWRITES_IGNORED",
+        format!(
+            "{part} tracks files that are ignored in {feature}'s workspace, and merging would overwrite them: {}\nMove them out of {}, then land again. Both branches are unchanged.",
+            listed(&paths),
+            feature_path.display()
+        ),
+        exit::REFUSED,
+    )
+    .with_details(serde_json::json!({ "part": part, "feature": feature, "path": feature_path, "paths": paths }))
+}
+
+fn listed(paths: &[String]) -> String {
     let listed = paths.iter().take(8).cloned().collect::<Vec<_>>().join(", ");
-    let more = paths.len().saturating_sub(8);
-    let listed = if more > 0 {
-        format!("{listed} and {more} more")
-    } else {
-        listed
-    };
+    match paths.len().saturating_sub(8) {
+        0 => listed,
+        more => format!("{listed} and {more} more"),
+    }
+}
+
+fn conflict(part: &str, feature: &str, paths: Vec<String>) -> AcreError {
+    let listed = listed(&paths);
     AcreError::new(
         "ACRE_LAND_CONFLICT",
         format!(
