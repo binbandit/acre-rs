@@ -5,7 +5,7 @@ description: Use Acre to open or create Git workspaces, reuse dependency environ
 
 # Acre
 
-Acre separates a Git checkout from its prepared environment. It opens existing work in a fixed workspace directory and reuses compatible ignored dependencies and caches. Use the project's normal tools for installing dependencies, testing, committing, merging, and pushing; Acre does not perform those operations.
+Acre separates a Git checkout from its prepared environment. It opens existing work in a fixed workspace directory and reuses compatible ignored dependencies and caches. Use the project's normal tools for installing dependencies, testing, committing, merging, and pushing; Acre does not perform those operations, apart from `acre land`, which merges a finished part into its feature.
 
 ## Choose the right interface
 
@@ -41,6 +41,23 @@ acre -C /path/to/repo --json acquire feature/new-work \
 ```
 
 Choose a base that exists and matches the user's intent. `--from .` uses HEAD in the selected repository directory. `--fresh` fetches the exact remote base before creation when freshness is needed. Only `acquire --new` and `acre new` create new task branches; a plain open never invents one from an unknown name.
+
+### Build one part of a feature
+
+When a large change is split into parts, each part gets its own branch and workspace, started from the feature's tip:
+
+```bash
+acre -C /path/to/repo --json acquire feature/refunds-api \
+  --new --part-of feature/refunds --holder agent:refunds-api
+```
+
+The feature must already exist (`acre new feature/refunds --feature`). Commit the part's work in its workspace and release the lease. Whoever coordinates the parts then lands each one from outside its workspace:
+
+```bash
+acre -C /path/to/repo --json land feature/refunds-api
+```
+
+Landing merges the part into the feature as one merge commit, returns the part's workspace, and deletes the part branch. It refuses uncommitted work, a part another client still holds, or a feature that is dirty or still acquired by someone, so release your own lease on the feature before landing into it. On `ACRE_LAND_CONFLICT`, merge the feature into the part in the part's workspace, resolve, commit, and land again. On `ACRE_LAND_OVERWRITES_IGNORED`, the part tracks files that are ignored local files in the feature's workspace; move them aside there, then land again. The feature branch is what gets pushed and opened as the single pull request.
 
 ### Work in the returned path
 
@@ -89,7 +106,7 @@ Report the branch/path, whether the lease was released, and whether Acre pooled,
 - Dirty tracked/untracked work, Git operations, changed seeds, unknown ignored files, other leases, process use, or uncertain metadata can block return. Diagnose the reason instead of bypassing the checks with `git clean -fdx`, deleting state/locks, or disabling safety settings.
 - Cross-repository PRs are untrusted: Acre withholds seed files, never uses their workspaces as trusted cache sources, and destroys their clean checkouts on return. Do not copy secrets into them to make tests pass. Opening a PR does not itself authorize executing its code.
 - Acre never runs repository setup scripts or hooks during workspace preparation. Explicit child commands, dependency installation, and builds execute repository code and should follow the task's normal trust and authorization boundaries.
-- Detached commits must be attached to a branch before return if they are to be kept. `done` preserves branch refs and commits; it does not merge, push, or delete branches.
+- Detached commits must be attached to a branch before return if they are to be kept. `done` preserves branch refs and commits; it does not merge, push, or delete branches. Only `land` merges, and only a part into its feature.
 
 ## Less common tasks
 

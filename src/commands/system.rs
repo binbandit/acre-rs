@@ -72,6 +72,24 @@ pub fn inspect(context: &CommandContext) -> Result<i32> {
             renderer.value(display_path(&workspace.path))
         ));
     }
+    if !state.features.is_empty() {
+        renderer.line("");
+        renderer.line("Features");
+    }
+    for feature in &state.features {
+        let parts = match feature.parts.len() {
+            0 => "no unlanded parts".to_owned(),
+            1 => "1 unlanded part".to_owned(),
+            count => format!("{count} unlanded parts"),
+        };
+        renderer.line(format!(
+            "  <blue>{}</blue>  {parts}",
+            renderer.value(&feature.branch)
+        ));
+        for part in &feature.parts {
+            renderer.line(format!("    {}", renderer.value(part)));
+        }
+    }
     renderer.line("");
     renderer.line("Warm slots");
     let idle = state
@@ -185,7 +203,7 @@ fn doctor_checks(context: &CommandContext) -> Vec<DoctorCheck> {
     let mut checks = vec![match git_version() {
         Ok(version) => DoctorCheck::new("Git", CheckLevel::Pass, version),
         Err(error) => {
-            DoctorCheck::new("Git", CheckLevel::Fail, error.to_string()).hint("Install Git 2.36 or newer.")
+            DoctorCheck::new("Git", CheckLevel::Fail, error.to_string()).hint("Install Git 2.38 or newer.")
         }
     }];
     let config = match load_config() {

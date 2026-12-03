@@ -4,7 +4,7 @@
 
 Acre is a warm workspace runtime for Git. It opens an existing worktree, local branch, remote branch, or pull request in an isolated workspace while reusing a compatible dependency environment and build caches.
 
-Acre is deliberately not a general Git workflow suite. It does not merge branches, write commits, push, run repository hooks, or replace your editor or agent harness.
+Acre is deliberately not a general Git workflow suite. It does not write your commits, push, run repository hooks, or replace your editor or agent harness. The one merge it makes is `acre land`, which folds a finished part into its feature.
 
 ```console
 $ acre new feature/refunds
@@ -25,6 +25,7 @@ acre new <branch>
 acre -
 acre done
 acre clean
+acre land [part]
 acre <target> -- <program> [args...]
 ```
 
@@ -34,6 +35,7 @@ acre <target> -- <program> [args...]
 - `acre -` returns to the previous exact location for the current shell.
 - `acre done` safely returns an Acre-owned workspace to the warm pool.
 - `acre clean` previews cleanup of merged workspaces, merged local branches, and missing Acre workspace references. Add `--yes` to apply it.
+- `acre land` merges a finished part into its feature and returns the part's workspace.
 - `acre <target> -- <program>` runs a command there without navigating.
 
 An unknown target is never silently turned into a new branch.
@@ -41,7 +43,7 @@ An unknown target is never silently turned into a new branch.
 ## Requirements
 
 - Rust 1.99 or newer
-- Git 2.36 or newer
+- Git 2.38 or newer
 - `gh` only for `pr:<number>` and GitHub pull-request URLs
 
 ## Build and install
@@ -96,6 +98,31 @@ External worktrees created by Git, Worktrunk, Cursor, Claude, Codex, an IDE, or 
 
 Run `acre clean` from your primary checkout after merging work. It uses the locally recorded remote default branch, falling back to the local default branch; `--base main` selects a different merge destination. Fetch first if you need the latest remote state. Cleanup uses the same safety checks as `done`, keeps branches used by retained or external worktrees, and deletes only local branches whose commits are reachable from the base. Squash merges and other unproven merges are retained. Remote branches are never deleted.
 
+## Features and parts
+
+A large change can be split into parts that are built in parallel, each in its own workspace, and gathered on one feature branch that becomes a single pull request:
+
+```bash
+acre new feature/refunds --feature
+acre new feature/refunds-api --part-of feature/refunds
+acre new feature/refunds-ui --part-of feature/refunds
+
+# work and commit in each part, then from anywhere in the repository:
+acre land feature/refunds-api
+acre land feature/refunds-ui
+
+# then push the feature and open one pull request to main
+git push -u origin feature/refunds
+```
+
+A part starts from the feature's current tip. `acre land` merges it into the feature's workspace as one merge commit, so each part stays visible and revertible in the feature's history, then returns the part's workspace and deletes the part branch. Run it inside the part with shell integration and the shell moves to the feature first.
+
+Landing refuses before changing anything when the part has uncommitted work or another holder, or the feature's workspace is dirty or held by an agent or editor through `acquire`. A conflict is aborted, leaving both branches as they were; merge the feature into the part, resolve there, commit, and land again.
+
+`acre clean` never removes an unlanded part, and keeps a feature while it has unlanded parts or no commits of its own, even though a fresh feature is trivially merged into main. Once its pull request is merged and every part has landed, cleanup treats it like any other merged branch. `acre done` on a feature returns its workspace and keeps the branch; `acre land` reopens it when needed. If a feature branch is deleted, its parts become ordinary branches.
+
+The picker marks features and parts, and `acre system inspect` lists each feature with its unlanded parts.
+
 ## Environment generations
 
 Built-in definitions cover pnpm, npm, Yarn, Bun, Turborepo, Next.js, Rust, Python, uv, Poetry, and Go. Fingerprints include relevant project files plus platform and runtime facts. An incompatible slot is never presented as compatible.
@@ -123,6 +150,13 @@ acre --json acquire feature/new-work \
   --new \
   --from origin/main \
   --holder editor:zed
+```
+
+An agent building one part of a feature starts it with `--part-of`, and an orchestrator lands it after the agent releases its lease:
+
+```bash
+acre --json acquire feature/refunds-api --new --part-of feature/refunds --holder agent:api
+acre --json land feature/refunds-api
 ```
 
 See [the machine API reference](docs/MACHINE_API.md).

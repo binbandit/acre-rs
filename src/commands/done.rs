@@ -18,6 +18,7 @@ use crate::state::shell::read_shell_state;
 use crate::ui::output::Renderer;
 use crate::util::{canonical_or_absolute, is_inside, now_iso, random_id};
 use crate::workspace::assess::{AssessOptions, DoneAssessment, assess_workspace, checked_out_plan};
+use crate::workspace::land::finish_landed_part;
 use crate::workspace::lease::release_shell_session_lease;
 use crate::workspace::release::{ReturnResult, return_workspace};
 use crate::workspace::resolve::resolve_existing_target;
@@ -60,7 +61,7 @@ pub fn run(context: &CommandContext, selector: Option<&str>) -> Result<i32> {
     let assess = assess_options(context, context.shell.session_id.clone());
     let Some(shell_directory) = shell_inside else {
         let result = return_workspace(&config, &repository, &workspace.id, &assess)?;
-        return Ok(render_return(context, &workspace, &result));
+        return Ok(render_return(context, &workspace, &result, None));
     };
 
     if context.global.json {
@@ -86,6 +87,37 @@ pub fn run(context: &CommandContext, selector: Option<&str>) -> Result<i32> {
         .with_details(serde_json::json!({ "hint": "acre setup", "workspace": workspace.path })));
     }
     let destination = safe_destination(context, &config, &repository, &workspace.path, shell_directory)?;
+    return_after_shell_moves(
+        context,
+        &config,
+        &repository,
+        &workspace,
+        &assessment,
+        ShellMove {
+            from: shell_directory,
+            to: &destination,
+        },
+        None,
+    )
+}
+
+/// Where the calling shell stands, and where it goes before its workspace is returned.
+pub(crate) struct ShellMove<'a> {
+    pub from: &'a Path,
+    pub to: &'a Path,
+}
+
+/// The first of two phases: the shell moves out, then calls back with a token to finish the
+/// return. `delete_branch` is deleted after the return if it still points at the assessed head.
+pub(crate) fn return_after_shell_moves(
+    context: &CommandContext,
+    config: &AcreConfig,
+    repository: &Repository,
+    workspace: &WorkspaceRecord,
+    assessment: &DoneAssessment,
+    shell: ShellMove<'_>,
+    delete_branch: Option<String>,
+) -> Result<i32> {
     let registered = repository.worktree_at(&workspace.path).ok_or_else(|| {
         AcreError::new(
             "ACRE_WORKTREE_MISSING",
@@ -93,25 +125,25 @@ pub fn run(context: &CommandContext, selector: Option<&str>) -> Result<i32> {
             exit::CONFLICT,
         )
     })?;
-    // Two phases: the shell moves out first, then calls back with this token to finish.
     let token = random_id();
     save_pending_done(
-        &config,
+        config,
         &PendingDoneOperation {
             schema_version: 1,
             kind: "done".to_owned(),
             token: token.clone(),
             repository_common_dir: repository.common_dir.clone(),
-            workspace_id: workspace.id,
+            workspace_id: workspace.id.clone(),
             expected_head: registered.head.clone(),
-            expected_status_fingerprint: assessment.status.fingerprint,
-            safe_destination: destination.clone(),
-            original_directory: Some(shell_directory.to_path_buf()),
+            expected_status_fingerprint: assessment.status.fingerprint.clone(),
+            safe_destination: shell.to.to_path_buf(),
+            original_directory: Some(shell.from.to_path_buf()),
             current_session_id: context.shell.session_id.clone(),
             created_at: now_iso(),
+            delete_branch,
         },
     )?;
-    write_resume_directive(context, &destination, &token)?;
+    write_resume_directive(context, shell.to, &token)?;
     Ok(exit::RESUME)
 }
 
@@ -222,7 +254,7 @@ fn leave_untouched(
 }
 
 /// Our own pid and the wrapper shell's are expected in the directory; anything else counts.
-fn assess_options(context: &CommandContext, allowed_session_id: Option<String>) -> AssessOptions {
+pub(crate) fn assess_options(context: &CommandContext, allowed_session_id: Option<String>) -> AssessOptions {
     AssessOptions {
         allowed_session_id,
         ignored_pids: [Some(std::process::id()), context.shell.pid]
@@ -311,7 +343,29 @@ pub fn resume(context: &CommandContext, token: &str) -> Result<i32> {
         &shell_directory,
         returned,
     )?;
-    Ok(render_return(context, &workspace, &result?))
+    let result = result?;
+    // A landed part: its commits are in the feature now, so the branch goes with the workspace.
+    // The workspace is already returned, so a failure here is reported, not raised.
+    let mut deleted_branch = None;
+    let mut kept_branch = None;
+    if returned && let Some(branch) = &operation.delete_branch {
+        match finish_landed_part(&config, &repository, branch, &operation.expected_head) {
+            Ok(true) => deleted_branch = Some(branch.as_str()),
+            Ok(false) => kept_branch = Some((branch, "it moved after landing".to_owned())),
+            Err(error) => kept_branch = Some((branch, error.message)),
+        }
+    }
+    let code = render_return(context, &workspace, &result, deleted_branch);
+    if let Some((branch, reason)) = kept_branch {
+        let renderer = Renderer::new(context);
+        renderer.line(format!(
+            "<yellow>Branch {} kept: {}. Run acre land {} to finish it.</yellow>",
+            renderer.value(branch),
+            renderer.value(reason),
+            renderer.value(branch)
+        ));
+    }
+    Ok(code)
 }
 
 /// Records the shell's move out of the workspace. A returned workspace is a pooled slot now, so
@@ -383,9 +437,14 @@ fn safe_destination(
 }
 
 /// Reports how a return went and gives the exit code for it.
-fn render_return(context: &CommandContext, workspace: &WorkspaceRecord, result: &ReturnResult) -> i32 {
+fn render_return(
+    context: &CommandContext,
+    workspace: &WorkspaceRecord,
+    result: &ReturnResult,
+    deleted_branch: Option<&str>,
+) -> i32 {
     if result.returned {
-        render_done(context, workspace, result);
+        render_done(context, workspace, result, deleted_branch);
         exit::SUCCESS
     } else {
         render_unsafe(context, &result.assessment);
@@ -393,7 +452,7 @@ fn render_return(context: &CommandContext, workspace: &WorkspaceRecord, result: 
     }
 }
 
-fn render_unsafe(context: &CommandContext, assessment: &DoneAssessment) {
+pub(crate) fn render_unsafe(context: &CommandContext, assessment: &DoneAssessment) {
     let renderer = Renderer::new(context);
     if context.global.json {
         renderer.json(&serde_json::json!({
@@ -464,7 +523,12 @@ fn render_entries(renderer: &Renderer, label: &str, entries: &[String]) {
     }
 }
 
-fn render_done(context: &CommandContext, workspace: &WorkspaceRecord, result: &ReturnResult) {
+fn render_done(
+    context: &CommandContext,
+    workspace: &WorkspaceRecord,
+    result: &ReturnResult,
+    deleted_branch: Option<&str>,
+) {
     let renderer = Renderer::new(context);
     if context.global.json {
         renderer.json(&serde_json::json!({
@@ -486,7 +550,13 @@ fn render_done(context: &CommandContext, workspace: &WorkspaceRecord, result: &R
     if result.external {
         renderer.line("<dim>External worktree left untouched</dim>");
     } else {
-        renderer.line("<dim>Branch and commits preserved</dim>");
+        renderer.line(match deleted_branch {
+            Some(branch) => format!(
+                "<dim>Branch {} deleted; its commits are in the feature</dim>",
+                renderer.value(branch)
+            ),
+            None => "<dim>Branch and commits preserved</dim>".to_owned(),
+        });
         if let Some(cleared) = summarize(&result.cleared_outputs) {
             renderer.line(format!(
                 "<dim>Build output cleared: {}</dim>",

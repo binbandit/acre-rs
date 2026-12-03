@@ -156,9 +156,10 @@ fn picker_rows(repository: &Repository, state: &RepositoryState) -> Result<Vec<P
             .current_worktree
             .as_ref()
             .is_some_and(|current| current.path == worktree.path);
+        let kind = if here { "here · worktree" } else { "worktree" };
         rows.push(PickerRow {
             label: label.clone(),
-            detail: Some(if here { "here · worktree" } else { "worktree" }.to_owned()),
+            detail: Some(with_lineage(state, worktree.branch.as_deref(), kind)),
             searchable: format!("{} {}", label, worktree.path.display()),
             value: worktree
                 .branch
@@ -171,7 +172,8 @@ fn picker_rows(repository: &Repository, state: &RepositoryState) -> Result<Vec<P
         .iter()
         .filter(|reference| reference.kind == GitRefKind::Local && !used.contains(&reference.short_name))
     {
-        rows.push(ref_row(reference, &reference.short_name, "local branch", None));
+        let detail = with_lineage(state, Some(&reference.short_name), "local branch");
+        rows.push(ref_row(reference, &reference.short_name, &detail, None));
     }
     // A remote branch that also exists locally is already listed; showing it twice just confuses.
     let local_names = refs
@@ -198,11 +200,63 @@ fn picker_rows(repository: &Repository, state: &RepositoryState) -> Result<Vec<P
     Ok(rows)
 }
 
+/// `kind`, plus where the branch sits in a feature: the feature itself, or one of its parts.
+fn with_lineage(state: &RepositoryState, branch: Option<&str>, kind: &str) -> String {
+    let Some(branch) = branch else {
+        return kind.to_owned();
+    };
+    if let Some(feature) = state.feature(branch) {
+        return match feature.parts.len() {
+            0 => format!("{kind} · feature"),
+            1 => format!("{kind} · feature · 1 part"),
+            count => format!("{kind} · feature · {count} parts"),
+        };
+    }
+    match state.feature_of(branch) {
+        Some(feature) => format!("{kind} · part of {}", feature.branch),
+        None => kind.to_owned(),
+    }
+}
+
 fn ref_row(reference: &GitRef, label: &str, detail: &str, value: Option<String>) -> PickerRow<String> {
     PickerRow {
         label: label.to_owned(),
         detail: Some(detail.to_owned()),
         searchable: format!("{label} {}", reference.full_name),
         value: value.unwrap_or_else(|| label.to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::FeatureRecord;
+
+    #[test]
+    fn picker_rows_show_where_a_branch_sits_in_a_feature() {
+        let mut state: RepositoryState = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 1,
+            "repositoryId": "id",
+            "repositoryCommonDir": "/repo/.git",
+            "repositoryName": "repo",
+            "updatedAt": "2026-01-01T00:00:00Z",
+        }))
+        .unwrap();
+        state.features.push(FeatureRecord {
+            branch: "big".to_owned(),
+            start_oid: "abc".to_owned(),
+            parts: vec!["big-api".to_owned(), "big-ui".to_owned()],
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+        });
+        assert_eq!(
+            with_lineage(&state, Some("big"), "worktree"),
+            "worktree · feature · 2 parts"
+        );
+        assert_eq!(
+            with_lineage(&state, Some("big-ui"), "local branch"),
+            "local branch · part of big"
+        );
+        assert_eq!(with_lineage(&state, Some("main"), "worktree"), "worktree");
+        assert_eq!(with_lineage(&state, None, "worktree"), "worktree");
     }
 }

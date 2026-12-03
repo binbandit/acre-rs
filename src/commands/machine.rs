@@ -12,24 +12,21 @@ use crate::workspace::activate::materialize_workspace;
 use crate::workspace::assess::AssessOptions;
 use crate::workspace::lease::{LeaseRequest, release_workspace_lease};
 use crate::workspace::release::return_workspace;
-use crate::workspace::resolve::{resolve_existing_target, resolve_new_target};
+use crate::workspace::resolve::{NewBranchOptions, resolve_existing_target, resolve_new_target};
 
 pub fn acquire(
     context: &CommandContext,
     selector: &str,
     holder: &str,
     pid: Option<u32>,
-    new: bool,
-    from: Option<&str>,
-    fresh: bool,
+    new: Option<&NewBranchOptions>,
 ) -> Result<i32> {
     let config = load_config()?;
     let repository = discover_repository(&context.cwd)?;
     let state = load_repository_state(&config, &repository)?;
-    let target = if new {
-        resolve_new_target(&repository, selector, from, fresh)?
-    } else {
-        resolve_existing_target(&repository, &state, selector)?
+    let target = match new {
+        Some(options) => resolve_new_target(&repository, &state, selector, options)?,
+        None => resolve_existing_target(&repository, &state, selector)?,
     };
     let lease = LeaseRequest {
         holder: holder.to_owned(),
