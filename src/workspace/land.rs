@@ -339,7 +339,7 @@ fn overwrites_ignored(part: &str, feature: &str, feature_path: &Path, paths: Vec
     AcreError::new(
         "ACRE_LAND_OVERWRITES_IGNORED",
         format!(
-            "{part} tracks files that are ignored in {feature}'s workspace, and merging would overwrite them: {}\nMove them out of {}, then land again. Both branches are unchanged.",
+            "Landing {part} would overwrite or delete files that are ignored in {feature}'s workspace: {}\nMove them out of {}, then land again. Both branches are unchanged.",
             listed(&paths),
             feature_path.display()
         ),

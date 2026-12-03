@@ -458,6 +458,78 @@ fn landing_refuses_to_overwrite_an_ignored_file_the_part_starts_tracking() {
     );
 }
 
+/// Lands `part`, expecting a refusal that names `paths` and leaves everything as it was.
+fn assert_refused_for_ignored(f: &Fixture, feature: &Path, part: &str, paths: &[&str]) {
+    let feature_head = git_output(feature, &["rev-parse", "HEAD"]);
+    let (code, refused) = land(f, part);
+    assert_eq!(code, Some(6), "{refused}");
+    assert_eq!(
+        refused["error"]["code"], "ACRE_LAND_OVERWRITES_IGNORED",
+        "{refused}"
+    );
+    assert_eq!(refused["error"]["details"]["paths"], serde_json::json!(paths));
+    assert_eq!(git_output(feature, &["rev-parse", "HEAD"]), feature_head);
+    assert!(branch_exists(&f.repo, part));
+}
+
+#[test]
+fn landing_refuses_to_delete_ignored_files_in_a_directory_the_part_replaces_with_a_file() {
+    let f = Fixture::new();
+    fs::write(f.repo.join(".gitignore"), "local.secret\n").unwrap();
+    fs::create_dir(f.repo.join("dir")).unwrap();
+    fs::write(f.repo.join("dir/base"), "base\n").unwrap();
+    git(&f.repo, &["add", "-A"]);
+    git(&f.repo, &["commit", "-qm", "track dir/base"]);
+    let feature = create(&f, &["big", "--feature"]);
+    let part = create(&f, &["part", "--part-of", "big"]);
+    fs::write(feature.join("dir/local.secret"), "mine\n").unwrap();
+    git(&part, &["rm", "-q", "dir/base"]);
+    commit(&part, "dir", "now a file\n");
+
+    assert_refused_for_ignored(&f, &feature, "part", &["dir/local.secret"]);
+    assert_eq!(
+        fs::read_to_string(feature.join("dir/local.secret")).unwrap(),
+        "mine\n"
+    );
+
+    fs::remove_file(feature.join("dir/local.secret")).unwrap();
+    let (code, landed) = land(&f, "part");
+    assert_eq!(code, Some(0), "{landed}");
+    assert_eq!(fs::read_to_string(feature.join("dir")).unwrap(), "now a file\n");
+}
+
+#[test]
+fn landing_refuses_to_overwrite_an_ignored_file_where_directory_renames_move_the_part() {
+    // Git reports a conflict by default, and moves the file outright with directoryRenames=true.
+    for directory_renames in [None, Some("true")] {
+        let f = Fixture::new();
+        fs::write(f.repo.join(".gitignore"), "extra\n").unwrap();
+        fs::create_dir(f.repo.join("old")).unwrap();
+        fs::write(f.repo.join("old/a"), "a\n").unwrap();
+        fs::write(f.repo.join("old/b"), "b\n").unwrap();
+        git(&f.repo, &["add", "-A"]);
+        git(&f.repo, &["commit", "-qm", "add old"]);
+        let feature = create(&f, &["big", "--feature"]);
+        let part = create(&f, &["part", "--part-of", "big"]);
+        git(&feature, &["mv", "old", "new"]);
+        git(&feature, &["commit", "-qm", "rename old to new"]);
+        fs::write(part.join("old/extra"), "the part's\n").unwrap();
+        git(&part, &["add", "-f", "old/extra"]);
+        git(&part, &["commit", "-qm", "add old/extra"]);
+        fs::write(feature.join("new/extra"), "mine\n").unwrap();
+        if let Some(value) = directory_renames {
+            git(&f.repo, &["config", "merge.directoryRenames", value]);
+        }
+
+        assert_refused_for_ignored(&f, &feature, "part", &["new/extra"]);
+        assert_eq!(
+            fs::read_to_string(feature.join("new/extra")).unwrap(),
+            "mine\n",
+            "{directory_renames:?}"
+        );
+    }
+}
+
 #[test]
 fn landing_commits_the_merge_even_when_the_feature_asks_git_not_to() {
     for options in ["--no-commit", "--squash"] {

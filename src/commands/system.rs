@@ -203,7 +203,7 @@ fn doctor_checks(context: &CommandContext) -> Vec<DoctorCheck> {
     let mut checks = vec![match git_version() {
         Ok(version) => DoctorCheck::new("Git", CheckLevel::Pass, version),
         Err(error) => {
-            DoctorCheck::new("Git", CheckLevel::Fail, error.to_string()).hint("Install Git 2.36 or newer.")
+            DoctorCheck::new("Git", CheckLevel::Fail, error.to_string()).hint("Install Git 2.38 or newer.")
         }
     }];
     let config = match load_config() {

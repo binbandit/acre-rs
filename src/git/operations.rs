@@ -247,11 +247,26 @@ pub fn merge_commit(worktree: &Path, branch: &str, oid: &str, message: &str) -> 
     Ok(MergeOutcome::Conflicted { paths })
 }
 
-/// Paths `oid` tracks that already exist, untracked, in `worktree`. The caller has proved the
-/// worktree clean, so each one is ignored, such as a local `.env`. Merging `oid` would overwrite
-/// them without a word: Git's default strategy, ort, does not honour `--no-overwrite-ignore`.
+/// Untracked files in `worktree` that merging `oid` would overwrite or delete. The caller has
+/// proved the worktree clean, so each one is ignored, such as a local `.env`. Git's default
+/// strategy, ort, does not honour `--no-overwrite-ignore` and would lose them without a word.
 pub fn ignored_paths_merge_would_overwrite(worktree: &Path, oid: &str) -> Result<Vec<String>> {
-    // Every path a merge could add is in `oid` but not in HEAD.
+    // The tree the merge would leave, worked out by the same machinery and rename settings as
+    // `git merge`, so a file moved by directory rename detection is where the merge would put it.
+    // A conflicted merge writes the same paths into the worktree before Acre aborts it.
+    let merged = run_git_with(
+        worktree,
+        &["merge-tree", "--write-tree", "HEAD", oid],
+        RunOptions {
+            timeout: Some(GIT_TIMEOUT),
+            // 1 is a conflicted merge, which still writes a tree.
+            accepted_statuses: &[0, 1],
+            ..RunOptions::default()
+        },
+    )?;
+    let stdout = decode_stdout(&merged);
+    let tree = stdout.lines().next().unwrap_or_default();
+    // Every path the merge writes that HEAD does not track is in the result but not in HEAD.
     let added = git(
         worktree,
         &[
@@ -261,40 +276,44 @@ pub fn ignored_paths_merge_would_overwrite(worktree: &Path, oid: &str) -> Result
             "--diff-filter=A",
             "-z",
             "HEAD",
-            oid,
+            tree,
         ],
     )?;
     let mut present = BTreeSet::new();
+    let mut replaced_directories = Vec::new();
     for path in split_nul(&added.stdout) {
-        // A file where the part needs a directory is in the way too.
+        // A file where the merge needs a directory is in the way too.
         for (index, _) in path.match_indices('/') {
             let parent = &path[..index];
             if fs::symlink_metadata(worktree.join(parent)).is_ok_and(|metadata| !metadata.is_dir()) {
                 present.insert(parent.to_owned());
             }
         }
-        if fs::symlink_metadata(worktree.join(&path)).is_ok() {
-            present.insert(path);
+        match fs::symlink_metadata(worktree.join(&path)) {
+            // Replacing a directory with a file deletes everything left in it.
+            Ok(metadata) if metadata.is_dir() => replaced_directories.push(path),
+            Ok(_) => {
+                present.insert(path);
+            }
+            Err(_) => {}
         }
     }
-    if present.is_empty() {
-        return Ok(Vec::new());
+    if !present.is_empty() {
+        // A file HEAD tracks where the merge needs a directory is an ordinary merge, which Git
+        // handles or reports as a conflict.
+        let mut args = vec!["--literal-pathspecs", "ls-files", "-z", "--"];
+        args.extend(present.iter().map(String::as_str));
+        for tracked in split_nul(&git(worktree, &args)?.stdout) {
+            present.remove(&tracked);
+        }
     }
-    // What HEAD tracks there is an ordinary merge, which Git handles or reports as a conflict.
-    let mut args = vec!["--literal-pathspecs", "ls-files", "-z", "--"];
-    args.extend(present.iter().map(String::as_str));
-    let tracked = split_nul(&git(worktree, &args)?.stdout);
-    Ok(present
-        .into_iter()
-        .filter(|path| {
-            !tracked.iter().any(|file| {
-                file == path
-                    || file
-                        .strip_prefix(path.as_str())
-                        .is_some_and(|rest| rest.starts_with('/'))
-            })
-        })
-        .collect())
+    if !replaced_directories.is_empty() {
+        // HEAD's files in there are part of the merge; only what it does not track is lost.
+        let mut args = vec!["--literal-pathspecs", "ls-files", "--others", "-z", "--"];
+        args.extend(replaced_directories.iter().map(String::as_str));
+        present.extend(split_nul(&git(worktree, &args)?.stdout));
+    }
+    Ok(present.into_iter().collect())
 }
 
 /// Puts a stopped merge back to HEAD. The caller proved the worktree clean before merging, so
