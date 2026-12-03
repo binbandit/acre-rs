@@ -43,7 +43,7 @@ An unknown target is never silently turned into a new branch.
 ## Requirements
 
 - Rust 1.99 or newer
-- Git 2.36 or newer
+- Git 2.38 or newer
 - `gh` only for `pr:<number>` and GitHub pull-request URLs
 
 ## Build and install
